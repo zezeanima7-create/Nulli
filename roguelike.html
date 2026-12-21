@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Pixel Roguelike</title>
+<style>
+  body {
+    background-color: #111;
+    color: #eee;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    margin: 0;
+    font-family: 'Courier New', Courier, monospace;
+    user-select: none;
+  }
+  canvas {
+    border: 4px solid #444;
+    image-rendering: pixelated; /* Mantém a pixel art nítida */
+    box-shadow: 0 0 20px rgba(0,0,0,0.8);
+    background-color: #1a1a1a;
+  }
+  .controls {
+    margin-top: 10px;
+    font-size: 14px;
+    color: #aaa;
+  }
+</style>
+</head>
+<body>
+
+<canvas id="gameCanvas" width="640" height="480"></canvas>
+<div class="controls">Controles: [WASD / Setas] Mover e Atacar | [Enter] Selecionar | [R] Salvar Jogo</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+
+// --- CONFIGURAÇÕES GERAIS ---
+const TILE_SIZE = 32;
+const MAP_W = 20;
+const MAP_H = 15;
+let gameState = 'MENU'; // MENU, PLAYING, GAMEOVER
+let menuSelection = 0;
+let frameCount = 0;
+let floatingTexts = [];
+
+// --- PALETA E SPRITES PIXEL ART (8x8) ---
+const PALETTE = {
+  '.': null,
+  'K': '#111111', // Contorno
+  'W': '#ffffff', // Branco
+  'B': '#3b82f6', // Azul (Herói)
+  'C': '#93c5fd', // Azul claro
+  'S': '#fca5a5', // Pele
+  'R': '#ef4444', // Vermelho (Inimigo/Sangue)
+  'D': '#991b1b', // Vermelho escuro
+  'Y': '#eab308', // Ouro/Escada
+  'G': '#22c55e', // Poção
+  'M': '#9ca3af', // Espada/Metal
+};
+
+const SPRITES = {
+  player_idle1: [
+    "..KKKK..",
+    ".KBBBBK.",
+    ".KSSSSK.",
+    ".KSKSKK.",
+    "KBBBBBBK",
+    "K.BBBB.K",
+    "..K..K..",
+    ".KK..KK."
+  ],
+  player_idle2: [
+    "........",
+    "..KKKK..",
+    ".KBBBBK.",
+    ".KSSSSK.",
+    ".KSKSKK.",
+    "KBBBBBBK",
+    "..BBBB..",
+    ".KK..KK."
+  ],
+  enemy_idle1: [
+    "..KKKK..",
+    ".KRRRRK.",
+    "KRRRRRRK",
+    "KRWKRWRK",
+    "KRRRRRRK",
+    "KDDDDDDK",
+    ".K.KK.K.",
+    "........"
+  ],
+  enemy_idle2: [
+    "........",
+    "..KKKK..",
+    ".KRRRRK.",
+    "KRRRRRRK",
+    "KRWKRWRK",
+    "KRRRRRRK",
+    "KDDDDDDK",
+    ".KK..KK."
+  ],
+  stairs: [
+    "KKKKKKKK",
+    "KYYYYYYK",
+    "K.YYYY.K",
+    "K..YY..K",
+    "K.YYYY.K",
+    "KYYYYYYK",
+    "KKKKKKKK",
+    "........"
+  ],
+  potion: [
+    "...KK...",
+    "..KWWK..",
+    "...KK...",
+    "..KGGK..",
+    ".KGGGGK.",
+    ".KGGGGK.",
+    "..KKKK..",
+    "........"
+  ],
+  sword: [
+    "......KM",
+    ".....KMM",
+    "....KMMK",
+    "...KMMK.",
+    ".KKMMK..",
+    ".KYYK...",
+    "KYKK....",
+    "KK......"
+  ]
+};
+
+function drawSprite(spriteName, x, y, scale = 4, flipX = false) {
+  const matrix = SPRITES[spriteName];
+  if (!matrix) return;
+  for (let row = 0; row < 8; row++) {
+    for (let col = 0; col < 8; col++) {
+      const char = matrix[row][flipX ? 7 - col : col];
+      const color = PALETTE[char];
+      if (color) {
+        ctx.fillStyle = color;
+        ctx.fillRect(x + col * scale, y + row * scale, scale, scale);
+      }
+    }
+  }
+}
+
+// --- ESTADO DO JOGO ---
+let player = {
+  x: 1, y: 1,
+  hp: 20, maxHp: 20,
+  atk: 4, level: 1,
+  xp: 0, nextXp: 10,
+  facingLeft: false,
+  attackAnim: 0
+};
+
+let dungeonLevel = 1;
+let map = [];
+let enemies = [];
+let items = [];
+
+// --- GERAÇÃO PROCEDURAL DE DUNGEON ---
+function generateDungeon() {
+  // Preenche com paredes (1)
+  map = Array.from({ length: MAP_H }, () => Array(MAP_W).fill(1));
+  enemies = [];
+  items = [];
+
+  // Algoritmo Random Walk (Bêbado) para cavar salas
+  let cx = Math.floor(MAP_W / 2);
+  let cy = Math.floor(MAP_H / 2);
+  player.x = cx;
+  player.y = cy;
+
+  let floorTiles = [];
+  let steps = 140;
+
+  while (steps > 0) {
+    if (map[cy][cx] === 1) {
+      map[cy][cx] = 0; // Chão
+      floorTiles.push({ x: cx, y: cy });
+    }
+    const dir = Math.floor(Math.random() * 4);
+    if (dir === 0 && cy > 1) cy--;
+    else if (dir === 1 && cy < MAP_H - 2) cy++;
+    else if (dir === 2 && cx > 1) cx--;
+    else if (dir === 3 && cx < MAP_W - 2) cx++;
+    steps--;
+  }
+
+  // Coloca escada longe do jogador
+  const stairsPos = floorTiles[floorTiles.length - 1];
+  items.push({ x: stairsPos.x, y: stairsPos.y, type: 'stairs' });
+
+  // Gera inimigos e poções
+  const numEnemies = 3 + dungeonLevel;
+  for (let i = 0; i < numEnemies; i++) {
+    const pos = floorTiles[Math.floor(Math.random() * (floorTiles.length - 2)) + 1];
+    if (pos && (pos.x !== player.x || pos.y !== player.y)) {
+      enemies.push({
+        x: pos.x, y: pos.y,
+        hp: 6 + dungeonLevel * 2,
+        atk: 2 + Math.floor(dungeonLevel / 2),
+        hurtAnim: 0
+      });
+    }
+  }
+
+  // Gera 1 ou 2 poções
+  for (let i = 0; i < 2; i++) {
+    const pos = floorTiles[Math.floor(Math.random() * floorTiles.length)];
+    if (pos && (pos.x !== player.x || pos.y !== player.y)) {
+      items.push({ x: pos.x, y: pos.y, type: 'potion' });
+    }
+  }
+}
+
+// --- SISTEMA DE SAVE E LOAD ---
+function saveGame() {
+  const saveData = { player, dungeonLevel, map, enemies, items };
+  localStorage.setItem('pixelRoguelikeSave', JSON.stringify(saveData));
+  addFloatingText("JOGO SALVO!", player.x * TILE_SIZE, player.y * TILE_SIZE, '#22c55e');
+}
+
+function loadGame() {
+  const raw = localStorage.getItem('pixelRoguelikeSave');
+  if (!raw) return false;
+  const data = JSON.parse(raw);
+  player = data.player;
+  dungeonLevel = data.dungeonLevel;
+  map = data.map;
+  enemies = data.enemies;
+  items = data.items;
+  return true;
+}
+
+function hasSave() {
+  return localStorage.getItem('pixelRoguelikeSave') !== null;
+}
+
+// --- EFEITOS VISUAIS ---
+function addFloatingText(text, x, y, color) {
+  floatingTexts.push({ text, x, y, color, life: 40 });
+}
+
+// --- LÓGICA DE TURNOS ---
+function movePlayer(dx, dy) {
+  if (dx < 0) player.facingLeft = true;
+  if (dx > 0) player.facingLeft = false;
+
+  const nx = player.x + dx;
+  const ny = player.y + dy;
+
+  // Checa parede
+  if (map[ny][nx] === 1) return;
+
+  // Checa combate com inimigo
+  const enemyIndex = enemies.findIndex(e => e.x === nx && e.y === ny);
+  if (enemyIndex !== -1) {
+    const enemy = enemies[enemyIndex];
+    enemy.hp -= player.atk;
+    enemy.hurtAnim = 10;
+    player.attackAnim = 8;
+    addFloatingText(`-${player.atk}`, nx * TILE_SIZE + 8, ny * TILE_SIZE, '#ef4444');
+
+    if (enemy.hp <= 0) {
+      enemies.splice(enemyIndex, 1);
+      player.xp += 5;
+      addFloatingText(`+5 XP`, nx * TILE_SIZE, ny * TILE_SIZE - 10, '#eab308');
+      checkLevelUp();
+    }
+    enemyTurn();
+    return;
+  }
+
+  // Move jogador
+  player.x = nx;
+  player.y = ny;
+
+  // Checa itens no chão
+  const itemIndex = items.findIndex(i => i.x === nx && i.y === ny);
+  if (itemIndex !== -1) {
+    const item = items[itemIndex];
+    if (item.type === 'potion') {
+      const heal = 8;
+      player.hp = Math.min(player.maxHp, player.hp + heal);
+      addFloatingText(`+${heal} HP`, nx * TILE_SIZE, ny * TILE_SIZE, '#22c55e');
+      items.splice(itemIndex, 1);
+    } else if (item.type === 'stairs') {
+      dungeonLevel++;
+      addFloatingText(`ANDAR ${dungeonLevel}`, nx * TILE_SIZE, ny * TILE_SIZE, '#eab308');
+      generateDungeon();
+      saveGame(); // Auto-save ao descer escada
+      return;
+    }
+  }
+
+  enemyTurn();
+}
+
+function checkLevelUp() {
+  if (player.xp >= player.nextXp) {
+    player.level++;
+    player.xp -= player.nextXp;
+    player.nextXp = Math.floor(player.nextXp * 1.5);
+    player.maxHp += 5;
+    player.hp = player.maxHp;
+    player.atk += 2;
+    addFloatingText("LEVEL UP!", player.x * TILE_SIZE - 10, player.y * TILE_SIZE - 15, '#3b82f6');
+  }
+}
+
+function enemyTurn() {
+  enemies.forEach(enemy => {
+    const dist = Math.abs(enemy.x - player.x) + Math.abs(enemy.y - player.y);
+    if (dist === 1) {
+      // Ataca jogador
+      player.hp -= enemy.atk;
+      addFloatingText(`-${enemy.atk}`, player.x * TILE_SIZE + 8, player.y * TILE_SIZE, '#ef4444');
+      if (player.hp <= 0) {
+        gameState = 'GAMEOVER';
+        localStorage.removeItem('pixelRoguelikeSave'); // Permadeath
+      }
+    } else if (dist < 6) {
+      // Persegue jogador
+      let dx = Math.sign(player.x - enemy.x);
+      let dy = Math.sign(player.y - enemy.y);
+      if (Math.random() < 0.5 && dx !== 0 && map[enemy.y][enemy.x + dx] === 0 && !isOccupied(enemy.x + dx, enemy.y)) {
+        enemy.x += dx;
+      } else if (dy !== 0 && map[enemy.y + dy][enemy.x] === 0 && !isOccupied(enemy.x, enemy.y + dy)) {
+        enemy.y += dy;
+      }
+    }
+  });
+}
+
+function isOccupied(x, y) {
+  if (player.x === x && player.y === y) return true;
+  return enemies.some(e => e.x === x && e.y === y);
+}
+
+// --- CONTROLES ---
+window.addEventListener('keydown', (e) => {
+  if (gameState === 'MENU') {
+    if (e.key === 'ArrowUp' || e.key === 'w') menuSelection = 0;
+    if (e.key === 'ArrowDown' || e.key === 's') menuSelection = hasSave() ? 1 : 0;
+    if (e.key === 'Enter') {
+      if (menuSelection === 0) {
+        player = { x: 1, y: 1, hp: 20, maxHp: 20, atk: 4, level: 1, xp: 0, nextXp: 10, facingLeft: false, attackAnim: 0 };
+        dungeonLevel = 1;
+        generateDungeon();
+        gameState = 'PLAYING';
+      } else if (menuSelection === 1 && hasSave()) {
+        loadGame();
+        gameState = 'PLAYING';
+      }
+    }
+  } else if (gameState === 'PLAYING') {
+    if (e.key === 'ArrowUp' || e.key === 'w') movePlayer(0, -1);
+    if (e.key === 'ArrowDown' || e.key === 's') movePlayer(0, 1);
+    if (e.key === 'ArrowLeft' || e.key === 'a') movePlayer(-1, 0);
+    if (e.key === 'ArrowRight' || e.key === 'd') movePlayer(1, 0);
+    if (e.key === 'r' || e.key === 'R') saveGame();
+  } else if (gameState === 'GAMEOVER') {
+    if (e.key === 'Enter') {
+      gameState = 'MENU';
+      menuSelection = 0;
+    }
+  }
+});
+
+// --- RENDERIZAÇÃO E LOOP DE ANIMAÇÃO ---
+function draw() {
+  frameCount++;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (gameState === 'MENU') {
+    ctx.fillStyle = '#eab308';
+    ctx.font = 'bold 36px Courier New';
+    ctx.textAlign = 'center';
+    ctx.fillText('DUNGEON PIXEL', canvas.width / 2, 140);
+
+    // Animação decorativa no menu
+    const animFrame = Math.floor(frameCount / 20) % 2 === 0 ? 'player_idle1' : 'player_idle2';
+    drawSprite(animFrame, canvas.width / 2 - 32, 180, 8);
+
+    ctx.font = '22px Courier New';
+    ctx.fillStyle = menuSelection === 0 ? '#22c55e' : '#fff';
+    ctx.fillText(menuSelection === 0 ? '> NOVO JOGO <' : 'NOVO JOGO', canvas.width / 2, 300);
+
+    if (hasSave()) {
+      ctx.fillStyle = menuSelection === 1 ? '#22c55e' : '#fff';
+      ctx.fillText(menuSelection === 1 ? '> CONTINUAR (SAVE) <' : 'CONTINUAR (SAVE)', canvas.width / 2, 340);
+    } else {
+      ctx.fillStyle = '#555';
+      ctx.fillText('CONTINUAR (SEM SAVE)', canvas.width / 2, 340);
+    }
+    requestAnimationFrame(draw);
+    return;
+  }
+
+  if (gameState === 'GAMEOVER') {
+    ctx.fillStyle = '#ef4444';
+    ctx.font = 'bold 40px Courier New';
+    ctx.textAlign = 'center';
+    ctx.fillText('VOCÊ MORREU', canvas.width / 2, 180);
+
+    ctx.fillStyle = '#fff';
+    ctx.font = '20px Courier New';
+    ctx.fillText(`Você alcançou o Andar ${dungeonLevel} (Nível ${player.level})`, canvas.width / 2, 230);
+    ctx.fillStyle = '#eab308';
+    ctx.fillText('Pressione [ENTER] para voltar ao Menu', canvas.width / 2, 300);
+    requestAnimationFrame(draw);
+    return;
+  }
+
+  // DESENHA MAPA
+  for (let y = 0; y < MAP_H; y++) {
+    for (let x = 0; x < MAP_W; x++) {
+      if (map[y][x] === 1) {
+        ctx.fillStyle = '#27272a'; // Parede
+        ctx.fillRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+        ctx.fillStyle = '#3f3f46'; // Topo da parede
+        ctx.fillRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, 6);
+      } else {
+        ctx.fillStyle = (x + y) % 2 === 0 ? '#18181b' : '#1f1f23'; // Chão quadriculado
+        ctx.fillRect(x * TILE_SIZE, y * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+      }
+    }
+  }
+
+  // DESENHA ITENS
+  items.forEach(item => {
+    const bobOffset = Math.sin(frameCount * 0.1) * 2;
+    drawSprite(item.type, item.x * TILE_SIZE, item.y * TILE_SIZE + bobOffset, 4);
+  });
+
+  // DESENHA INIMIGOS
+  const enemySprite = Math.floor(frameCount / 18) % 2 === 0 ? 'enemy_idle1' : 'enemy_idle2';
+  enemies.forEach(enemy => {
+    let offsetX = 0;
+    if (enemy.hurtAnim > 0) {
+      offsetX = (enemy.hurtAnim % 2 === 0 ? 4 : -4);
+      enemy.hurtAnim--;
+    }
+    drawSprite(enemySprite, enemy.x * TILE_SIZE + offsetX, enemy.y * TILE_SIZE, 4);
+
+    // Barra de vida do inimigo
+    ctx.fillStyle = '#000';
+    ctx.fillRect(enemy.x * TILE_SIZE + 4, enemy.y * TILE_SIZE - 6, 24, 4);
+    ctx.fillStyle = '#ef4444';
+    ctx.fillRect(enemy.x * TILE_SIZE + 4, enemy.y * TILE_SIZE - 6, Math.max(0, (enemy.hp / (6 + dungeonLevel * 2)) * 24), 4);
+  });
+
+  // DESENHA JOGADOR
+  const playerSprite = Math.floor(frameCount / 15) % 2 === 0 ? 'player_idle1' : 'player_idle2';
+  drawSprite(playerSprite, player.x * TILE_SIZE, player.y * TILE_SIZE, 4, player.facingLeft);
+
+  // Animação da espada atacando
+  if (player.attackAnim > 0) {
+    const swordX = player.facingLeft ? (player.x - 0.6) * TILE_SIZE : (player.x + 0.6) * TILE_SIZE;
+    drawSprite('sword', swordX, player.y * TILE_SIZE, 4, player.facingLeft);
+    player.attackAnim--;
+  }
+
+  // TEXTOS FLUTUANTES (DANO/XP)
+  for (let i = floatingTexts.length - 1; i >= 0; i--) {
+    const ft = floatingTexts[i];
+    ctx.fillStyle = ft.color;
+    ctx.font = 'bold 14px Courier New';
+    ctx.textAlign = 'left';
+    ctx.fillText(ft.text, ft.x, ft.y);
+    ft.y -= 0.6;
+    ft.life--;
+    if (ft.life <= 0) floatingTexts.splice(i, 1);
+  }
+
+  // HUD (INTERFACE SUPERIOR)
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+  ctx.fillRect(0, 0, canvas.width, 32);
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 15px Courier New';
+  ctx.textAlign = 'left';
+  ctx.fillText(`HP: ${player.hp}/${player.maxHp} | ATK: ${player.atk} | LVL: ${player.level} (${player.xp}/${player.nextXp} XP) | ANDAR: ${dungeonLevel}`, 12, 21);
+
+  requestAnimationFrame(draw);
+}
+
+// Inicia o loop do jogo
+draw();
+</script>
+</body>
+</html>
